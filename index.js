@@ -66,6 +66,10 @@ const FONTS = {
     playfair: { label: 'Playfair', en: true, family: '"Playfair Display"', url: GF + 'Playfair+Display:ital@0;1&display=swap' },
     cinzel: { label: 'Cinzel', en: true, family: '"Cinzel"', url: GF + 'Cinzel&display=swap' },
     special: { label: 'Special Elite', en: true, family: '"Special Elite"', url: GF + 'Special+Elite&display=swap' },
+    lora: { label: 'Lora', en: true, family: '"Lora"', url: GF + 'Lora:ital@0;1&display=swap' },
+    garamond: { label: 'EB Garamond', en: true, family: '"EB Garamond"', url: GF + 'EB+Garamond:ital@0;1&display=swap' },
+    crimson: { label: 'Crimson Pro', en: true, family: '"Crimson Pro"', url: GF + 'Crimson+Pro:ital@0;1&display=swap' },
+    inter: { label: 'Inter', en: true, family: '"Inter"', url: GF + 'Inter&display=swap' },
     custom: { label: '自定义' },
 };
 
@@ -113,7 +117,7 @@ function defaults() {
         fonts: [],
         auto: { time: false, slots: {}, char: false, charMap: {}, pickColor: false, dayNight: false, day: '', night: '', dayStart: 7, nightStart: 19, random: 'off', randDay: '', randId: '' },
         fixes,
-        font: { body: 'theme', name: 'theme', customUrl: '', customFamily: '', size: 0, lh: 0, ls: null, pg: null, onlyBody: true },
+        font: { body: 'theme', en: 'theme', name: 'theme', customUrl: '', customFamily: '', size: 0, lh: 0, ls: null, pg: null, onlyBody: true, soft: false },
         avatar: { shapeC: 'theme', shapeU: 'theme', layC: 'theme', layU: 'theme', sizeC: 0, sizeU: 0, mobileBig: false, bigH: 100, bigPos: 20, bigFade: true, fullRes: true },
         open: { themes: true },
     };
@@ -163,7 +167,14 @@ async function ensureStTheme(data) {
         const file = new File([JSON.stringify(data)], `${data.name}.json`, { type: 'application/json' });
         const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
-        for (let i = 0; i < 50; i++) { await new Promise(r => setTimeout(r, 100)); if (exists()) return true; }
+        // 主题里有 @import（常见于引用网络字体）时，酒馆会先弹窗确认，要等用户点完
+        const popupOpen = () => $('dialog.popup[open], .popup:visible').length > 0;
+        for (let i = 0; i < 600; i++) {
+            await new Promise(r => setTimeout(r, 100));
+            if (exists()) { await new Promise(r => setTimeout(r, 150)); return true; }
+            if (i > 50 && !popupOpen()) break;
+        }
+        if (exists()) return true;
     }
     try {
         await fetch('/api/themes/save', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify(data) });
@@ -558,6 +569,9 @@ function fontInfo(key) {
     }
     return FONTS[key];
 }
+function latinChoices() {
+    return [['theme', '跟着正文', ''], ...Object.entries(FONTS).filter(([, f]) => f.en).map(([k, f]) => [k, f.label, '']), ...upFonts().map(f => ['up:' + f.id, f.name, ''])];
+}
 function fontChoices(withEn) {
     const base = Object.entries(FONTS).filter(([k, f]) => k !== 'custom' && (withEn || !f.en)).map(([k, f]) => [k, f.label, '']);
     return [...base, ...upFonts().map(f => ['up:' + f.id, f.name, '']), ['custom', FONTS.custom.label, '']];
@@ -649,7 +663,7 @@ function fallbackCss() {
         const el = document.querySelector(q); if (!el) continue;
         const ff = getComputedStyle(el).fontFamily;
         if (!ff || /(sans-serif|serif|monospace|cursive|fantasy|system-ui)\s*$/i.test(ff)) continue;
-        out.push(`${sel} { font-family: ${ff}, ${FALLBACK}; }`);
+        out.push(`${S().font.soft ? `:where(${sel})` : sel} { font-family: ${ff}, ${FALLBACK}; }`);
     }
     return out.join('\n');
 }
@@ -661,17 +675,21 @@ function buildCss() {
     if (pickedColor) parts.push(`:root { --SmartThemeQuoteColor: ${pickedColor} !important; --SmartThemeEmColor: ${pickedColor} !important; }`);
 
     const f = s.font;
-    const body = f.body !== 'theme' ? fontFamily(f.body) : '';
-    const tgt = '#chat .mes .mes_text, #chat .mes .mes_text :is(p, span, q, em, strong, li, div, blockquote, font, summary)';
-    if (body) {
-        parts.push(`${tgt} { font-family: ${body}, ${FALLBACK}; }`);
-        if (!f.onlyBody) parts.push(`:root { --mainFontFamily: ${body}, ${FALLBACK} !important; } body { font-family: ${body}, ${FALLBACK}; }`);
+    const W_ = x => f.soft ? `:where(${x})` : x; // 低优先级：别的字体插件写的规则会盖过美化器
+    const zh = f.body !== 'theme' ? fontFamily(f.body) : '';
+    const en = f.en && f.en !== 'theme' ? fontFamily(f.en) : '';
+    // 英文字体排在前面：它没有中文字形，中文会自动落到后面的中文字体上
+    const stack = (en || zh) ? [en, zh || themeFont].filter(Boolean).join(', ') : '';
+    const tgt = W_('#chat .mes .mes_text, #chat .mes .mes_text :is(p, span, q, em, strong, li, div, blockquote, font, summary)');
+    if (stack) {
+        parts.push(`${tgt} { font-family: ${stack}, ${FALLBACK}; }`);
+        if (!f.onlyBody) parts.push(`:root { --mainFontFamily: ${stack}, ${FALLBACK}${f.soft ? '' : ' !important'}; } ${W_('body')} { font-family: ${stack}, ${FALLBACK}; }`);
     }
-    if (f.size) parts.push(`#chat .mes .mes_text { font-size: ${f.size}px; }`);
-    if (f.pg !== null && f.pg !== undefined) parts.push(`#chat .mes .mes_text p { margin-top: 0; margin-bottom: ${f.pg}em; }`);
-    if (f.lh) parts.push(`#chat .mes .mes_text, #chat .mes .mes_text p { line-height: ${f.lh}; }`);
-    if (f.ls !== null && f.ls !== undefined) parts.push(`#chat .mes .mes_text { letter-spacing: ${f.ls}em; }`);
-    if (f.name !== 'theme' && fontFamily(f.name)) parts.push(`#chat .mes .name_text { font-family: ${fontFamily(f.name)}, ${FALLBACK}; }`);
+    if (f.size) parts.push(`${W_('#chat .mes .mes_text')} { font-size: ${f.size}px; }`);
+    if (f.pg !== null && f.pg !== undefined) parts.push(`${W_('#chat .mes .mes_text p')} { margin-top: 0; margin-bottom: ${f.pg}em; }`);
+    if (f.lh) parts.push(`${W_('#chat .mes .mes_text, #chat .mes .mes_text p')} { line-height: ${f.lh}; }`);
+    if (f.ls !== null && f.ls !== undefined) parts.push(`${W_('#chat .mes .mes_text')} { letter-spacing: ${f.ls}em; }`);
+    if (f.name !== 'theme' && fontFamily(f.name)) parts.push(`${W_('#chat .mes .name_text')} { font-family: ${en && !FONTS[f.name]?.en ? en + ', ' : ''}${fontFamily(f.name)}, ${FALLBACK}; }`);
 
     const a = s.avatar;
     const C = '#chat .mes[is_user="false"]', U = '#chat .mes[is_user="true"]';
@@ -680,9 +698,18 @@ function buildCss() {
     return parts.filter(Boolean).join('\n');
 }
 
-let styleEl, fbEl;
+let styleEl, fbEl, themeFont = '';
+// 只设了英文字体时，中文要沿用主题原来的字体：先把美化器自己的规则拿掉，读出主题的字体
+function readThemeFont() {
+    if (styleEl) styleEl.textContent = '';
+    if (fbEl) fbEl.textContent = '';
+    const el = document.querySelector('#chat .mes .mes_text') || document.body;
+    return getComputedStyle(el).fontFamily || '';
+}
 function applyAll() {
     const s = S();
+    themeFont = s.font.en && s.font.en !== 'theme' && s.font.body === 'theme' ? readThemeFont() : '';
+    if (s.font.en && s.font.en !== 'theme') loadFontLink(s.font.en);
     if (s.font.body !== 'theme') loadFontLink(s.font.body);
     if (s.font.name !== 'theme') loadFontLink(s.font.name);
 
@@ -860,6 +887,8 @@ function fontHtml() {
   <div class="ltm-field"><span>字体名称</span><input type="text" data-text="font.customFamily" value="${esc(S().font.customFamily)}" placeholder="不知道可以不填"></div>
   <div class="ltm-sub">Google Fonts 的网页链接也能直接粘贴，名字会自动认出来。</div>
 </div>
+<div class="ltm-lab2">英文字体</div>${opts('font.en', latinChoices(), 'ltm-fontopts')}
+<div class="ltm-sub">只管字母、数字和英文标点，中文还是用上面的正文字体。</div>
 <div class="ltm-lab2">我的字体</div>
 <div class="ltm-myfonts">${ups.map(f => `<span class="ltm-fchip" style="font-family:'${f.family}'">${esc(f.name)}<button type="button" data-fdel="${f.id}" title="删除">×</button></span>`).join('')}<button type="button" class="ltm-btn2" id="ltm-fup">＋ 上传字体文件</button></div>
 <input type="file" id="ltm-ffile" accept=".ttf,.otf,.woff,.woff2" multiple hidden>
@@ -870,6 +899,7 @@ ${slider('font.lh', '行距', 1.3, 2.6, 0.1, '', 0)}
 ${slider('font.ls', '字距', 0, 0.3, 0.02, 'em', null)}
 ${slider('font.pg', '段距', 0, 1.6, 0.1, 'em', null)}
 ${toggle('font.onlyBody', '只改正文，界面文字不变', '')}
+${toggle('font.soft', '让别的字体插件优先', '同时在用其他字体插件（比如按语言设字体的）时打开，美化器的字体设置就不会盖过它。')}
 <div class="ltm-lab2">名字字体</div>${opts('font.name', all, 'ltm-fontopts')}`;
 }
 
@@ -968,7 +998,7 @@ function updateCounts() {
         const on = g.items.filter(([k]) => S().fixes[k]).length;
         $(`#love-tm [data-cnt="fix_${g.group}"]`).text(`${on} / ${g.items.length}`);
     });
-    const f = S().font; $('#love-tm [data-cnt="font"]').text(f.body === 'theme' && !f.size && !f.lh && f.ls === null ? '跟随主题' : '已调整');
+    const f = S().font; $('#love-tm [data-cnt="font"]').text(f.body === 'theme' && (!f.en || f.en === 'theme') && !f.size && !f.lh && f.ls === null ? '跟随主题' : '已调整');
     const a = S().avatar; $('#love-tm [data-cnt="avatar"]').text(['shapeC', 'shapeU', 'layC', 'layU'].every(k => a[k] === 'theme') && !a.sizeC && !a.sizeU ? '跟随主题' : '已调整');
     const t = allThemes().find(x => x.kind === 'json' && isActive(x)); $('#love-tm [data-cnt="themes"]').text(t ? themeName(t) : '');
 }
