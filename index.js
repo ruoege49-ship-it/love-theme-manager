@@ -569,11 +569,15 @@ function fontInfo(key) {
     }
     return FONTS[key];
 }
+// 隐藏的内置字体：不出现在选项里，也不会去加载
+function hiddenFonts() { if (!Array.isArray(S().font.hidden)) S().font.hidden = []; return S().font.hidden; }
+const isBuiltinFont = k => k !== 'theme' && k !== 'custom' && !!FONTS[k];
+const shownFont = k => !hiddenFonts().includes(k);
 function latinChoices() {
-    return [['theme', '跟着正文', ''], ...Object.entries(FONTS).filter(([, f]) => f.en).map(([k, f]) => [k, f.label, '']), ...upFonts().map(f => ['up:' + f.id, f.name, ''])];
+    return [['theme', '跟着正文', ''], ...Object.entries(FONTS).filter(([k, f]) => f.en && shownFont(k)).map(([k, f]) => [k, f.label, '']), ...upFonts().map(f => ['up:' + f.id, f.name, ''])];
 }
 function fontChoices(withEn) {
-    const base = Object.entries(FONTS).filter(([k, f]) => k !== 'custom' && (withEn || !f.en)).map(([k, f]) => [k, f.label, '']);
+    const base = Object.entries(FONTS).filter(([k, f]) => k !== 'custom' && shownFont(k) && (withEn || !f.en)).map(([k, f]) => [k, f.label, '']);
     return [...base, ...upFonts().map(f => ['up:' + f.id, f.name, '']), ['custom', FONTS.custom.label, '']];
 }
 
@@ -892,6 +896,10 @@ function fontHtml() {
 <div class="ltm-lab2">我的字体</div>
 <div class="ltm-myfonts">${ups.map(f => `<span class="ltm-fchip" style="font-family:'${f.family}'">${esc(f.name)}<button type="button" data-fdel="${f.id}" title="删除">×</button></span>`).join('')}<button type="button" class="ltm-btn2" id="ltm-fup">＋ 上传字体文件</button></div>
 <input type="file" id="ltm-ffile" accept=".ttf,.otf,.woff,.woff2" multiple hidden>
+<details class="ltm-inner ltm-hidefonts"><summary>整理内置字体${hiddenFonts().length ? `（已隐藏 ${hiddenFonts().length} 个）` : ''}</summary>
+  <div class="ltm-sub" style="margin-top:0">点一下隐藏，再点一下恢复。隐藏的字体不会出现在选项里，也不会加载。</div>
+  <div class="ltm-chips">${Object.entries(FONTS).filter(([k]) => isBuiltinFont(k)).map(([k, f]) => `<button type="button" class="ltm-op ltm-hf${shownFont(k) ? '' : ' off'}" data-hidefont="${k}">${f.label}</button>`).join('')}</div>
+</details>
 <div class="ltm-sub">支持 ttf、otf、woff、woff2。字体存在酒馆服务器上，换手机、换电脑都能用。中文字体文件比较大，上传要等一会。</div>
 <div class="ltm-lab2">大小与间距</div>
 ${slider('font.size', '字号', 12, 22, 1, 'px', 0)}
@@ -937,7 +945,12 @@ function renderThemes() {
     const list = allThemes();
     if (!list.length) { box.html('<div class="ltm-empty">还没有主题。点下面的「导入主题」添加。</div>'); return; }
     const series = [...new Set(list.map(t => t.series || '未分组'))];
-    box.html(series.map(se => `<div class="ltm-series">${esc(se)}</div><div class="ltm-cards">${list.filter(t => (t.series || '未分组') === se).map(t => {
+    const so = S().seriesOpen || (S().seriesOpen = {});
+    box.html(series.map(se => {
+        const items = list.filter(t => (t.series || '未分组') === se);
+        const hasAct = items.some(isActive);
+        const open = so[se] ?? (hasAct || series.length === 1); // 默认只展开正在用的那组
+        return `<details class="ltm-sgrp" data-series="${esc(se)}"${open ? ' open' : ''}><summary><span class="ltm-sname">${esc(se)}</span><span class="ltm-scount">${items.length}</span>${hasAct ? '<span class="ltm-sact">使用中</span>' : ''}<i class="ltm-arr fa-solid fa-chevron-down"></i></summary><div class="ltm-cards">${items.map(t => {
         const ov = S().themes.find(x => x.overrideOf === t.id) || {};
         const desc = ov.desc ?? t.desc; const cover = ov.cover ? { ...t, cover: ov.cover } : t;
         const ph = ov.placeholder ?? t.placeholder;
@@ -963,7 +976,8 @@ function renderThemes() {
     </details>
     <div class="ltm-row ltm-mini"><button type="button" class="ltm-btn2" data-act="cover">换封面</button>${t.builtin ? '' : '<button type="button" class="ltm-btn2" data-act="del">删除</button>'}</div>
   </div>
-</div>`; }).join('')}</div>`).join(''));
+</div>`; }).join('')}</div></details>`; }).join(''));
+    box.find('details.ltm-sgrp').on('toggle', function () { S().seriesOpen[this.dataset.series] = this.open; save(); });
 }
 
 function renderSlots() {
@@ -1117,6 +1131,12 @@ function bind() {
     root.on('click', '#ltm-fup', () => $('#ltm-ffile').trigger('click'));
     root.on('change', '#ltm-ffile', function () { const fs = [...this.files]; this.value = ''; if (fs.length) uploadFonts(fs); });
     root.on('click', '[data-fdel]', function () { deleteFont(this.dataset.fdel); });
+    root.on('click', '[data-hidefont]', function () {
+        const k = this.dataset.hidefont; const h = hiddenFonts();
+        if (h.includes(k)) h.splice(h.indexOf(k), 1); else h.push(k);
+        for (const p of ['body', 'en', 'name']) if (S().font[p] === k && h.includes(k)) S().font[p] = 'theme'; // 正在用的被隐藏了就换回跟随
+        save(); $('#love-tm').remove(); mountPanel(); applyAll();
+    });
 
     root.on('click', '#ltm-scan-btn', runScan);
     root.on('click', '#ltm-all', () => { Object.keys(S().fixes).forEach(k => { S().fixes[k] = true; }); save(); applyAll(); renderFixes(); });
@@ -1127,7 +1147,7 @@ function bind() {
 }
 
 function loadPreviewFonts() {
-    Object.entries(FONTS).forEach(([k, f]) => { if (f.url && k !== 'custom') loadFontLink(k); });
+    Object.entries(FONTS).forEach(([k, f]) => { if (f.url && k !== 'custom' && shownFont(k)) loadFontLink(k); });
     $('#love-tm .ltm-fontopts .ltm-op').each(function () { const f = fontInfo(this.dataset.v); if (f?.family) this.style.fontFamily = f.family; });
 }
 
@@ -1153,7 +1173,7 @@ function quickHtml() {
   ${slider('font.lh', '行距', 1.3, 2.6, 0.1, '', 0)}
   ${slider('font.ls', '字距', 0, 0.3, 0.02, 'em', null)}
   ${slider('font.pg', '段距', 0, 1.6, 0.1, 'em', null)}
-  ${opts('font.body', [...QUICK_FONTS, ...upFonts().map(f => ['up:' + f.id, f.name, ''])], 'ltm-chips')}
+  ${opts('font.body', [...QUICK_FONTS.filter(([k]) => shownFont(k)), ...upFonts().map(f => ['up:' + f.id, f.name, ''])], 'ltm-chips')}
   <div class="ltm-sub">更多字体在扩展设置的美化器面板里。</div>
 </div>`;
 }

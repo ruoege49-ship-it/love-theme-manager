@@ -30,7 +30,7 @@
     font-family: var(--ltm-mono); font-size: 11px; letter-spacing: 0.2em; color: var(--ltm-mute);
 }
 :is(#love-tm, #ltm-quick) .ltm-lab2 { margin: 12px 0 6px; }
-:is(#love-tm, #ltm-quick) .ltm-series { margin: 8px 0; }
+
 :is(#love-tm, #ltm-quick) .ltm-sub { font-size: 12px; color: var(--ltm-soft); line-height: 1.6; margin-top: 8px; }
 
 /* 折叠组 */
@@ -199,3 +199,19 @@
 :is(#love-tm, #ltm-quick) .ltm-myfonts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 :is(#love-tm, #ltm-quick) .ltm-fchip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 4px 5px 10px; font-size: 13px; border-radius: 3px; background: var(--ltm-deep); border: 1.5px solid var(--ltm-fade); }
 :is(#love-tm, #ltm-quick) .ltm-fchip button { background: none; border: none; color: var(--ltm-mute); cursor: pointer; font-size: 14px; padding: 0 4px; }
+
+/* 主题分组折叠 */
+:is(#love-tm, #ltm-quick) .ltm-sgrp { margin-bottom: 6px; }
+:is(#love-tm, #ltm-quick) .ltm-sgrp > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 6px; background: var(--ltm-deep); }
+:is(#love-tm, #ltm-quick) .ltm-sgrp > summary::-webkit-details-marker { display: none; }
+:is(#love-tm, #ltm-quick) .ltm-sname { font-family: var(--ltm-mono); font-size: 11px; letter-spacing: 0.2em; color: var(--ltm-soft); }
+:is(#love-tm, #ltm-quick) .ltm-scount { font-family: var(--ltm-mono); font-size: 11px; color: var(--ltm-mute); }
+:is(#love-tm, #ltm-quick) .ltm-sact { font-size: 11px; padding: 0 6px; border-radius: 3px; background: var(--ltm-love); color: var(--ltm-on); }
+:is(#love-tm, #ltm-quick) .ltm-sgrp > summary .ltm-arr { margin-left: auto; }
+:is(#love-tm, #ltm-quick) .ltm-sgrp[open] > summary .ltm-arr { transform: rotate(180deg); }
+:is(#love-tm, #ltm-quick) .ltm-sgrp > .ltm-cards { padding: 4px 0 10px; }
+
+/* 整理内置字体 */
+:is(#love-tm, #ltm-quick) .ltm-hidefonts { margin-top: 10px; }
+:is(#love-tm, #ltm-quick) .ltm-hidefonts > summary { padding-left: 0; }
+:is(#love-tm, #ltm-quick) .ltm-hf.off { text-decoration: line-through; color: var(--ltm-mute); border-color: var(--ltm-fade); background: transparent; }
