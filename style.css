@@ -215,3 +215,10 @@
 :is(#love-tm, #ltm-quick) .ltm-hidefonts { margin-top: 10px; }
 :is(#love-tm, #ltm-quick) .ltm-hidefonts > summary { padding-left: 0; }
 :is(#love-tm, #ltm-quick) .ltm-hf.off { text-decoration: line-through; color: var(--ltm-mute); border-color: var(--ltm-fade); background: transparent; }
+
+/* 交互反馈 */
+:is(#love-tm, #ltm-quick) .ltm-cover[data-act="use"] { cursor: pointer; }
+:is(#love-tm, #ltm-quick) .ltm-card.busy { cursor: progress; }
+:is(#love-tm, #ltm-quick) .ltm-card.busy::after { content: "切换中……"; position: absolute; top: -8px; left: 8px; z-index: 1; font-size: 11px; padding: 1px 6px; border-radius: 3px; background: var(--ltm-ink); color: var(--ltm-on); }
+:is(#love-tm, #ltm-quick) .ltm-card.fresh { box-shadow: 0 0 0 2px var(--ltm-love); transition: box-shadow 0.3s; }
+:is(#love-tm, #ltm-quick) #ltm-fup:disabled { cursor: progress; border-style: solid; }

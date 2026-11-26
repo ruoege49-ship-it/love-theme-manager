@@ -226,6 +226,7 @@ async function applyBg(name, { remember = true } = {}) {
     if (run) { try { await run.call(c, `/bg ${name}`); } catch { toastr.warning(`找不到背景「${name}」`, '美化器'); } }
 }
 
+let switching = null;
 async function useTheme(id, { silent = false } = {}) {
     const t = findTheme(id); if (!t) return;
     if (t.kind === 'css') {
@@ -235,7 +236,11 @@ async function useTheme(id, { silent = false } = {}) {
     }
     const cur = currentStTheme();
     if (cur === t.data.name) { applyBg(bgOf(t)); return; }
-    if (!(await ensureStTheme(t.data))) return;
+    if (switching) return; // 上一次还没切完，别叠着切
+    switching = id; $(`#love-tm .ltm-card[data-id="${id}"]`).addClass('busy');
+    let ok = false;
+    try { ok = await ensureStTheme(t.data); } finally { switching = null; $('#love-tm .ltm-card.busy').removeClass('busy'); }
+    if (!ok) return;
     S().prevTheme = cur; save();
     $('#themes').val(t.data.name).trigger('change');
     applyBg(bgOf(t));
@@ -265,7 +270,7 @@ function coverOf(t) {
 }
 
 async function importFiles(files) {
-    let n = 0;
+    let n = 0; const before = new Set(S().themes.map(t => t.id));
     for (const f of files) {
         const text = await f.text();
         const base = f.name.replace(/\.(json|css)$/i, '');
@@ -286,7 +291,11 @@ async function importFiles(files) {
             n++;
         } catch { toastr.error(`${f.name} 不是有效的 JSON。`, '美化器'); }
     }
+    const added = S().themes.filter(t => !before.has(t.id));
+    added.forEach(t => { S().seriesOpen = S().seriesOpen || {}; S().seriesOpen[t.series || '未分组'] = true; });
     save(); renderThemes(); renderSlots(); renderDayNight();
+    const first = added[0] && $(`#love-tm .ltm-card[data-id="${added[0].id}"]`);
+    if (first?.length) { first.addClass('fresh')[0].scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => first.removeClass('fresh'), 1600); }
     if (n) toastr.success(`导入了 ${n} 个主题。`, '美化器');
 }
 
@@ -302,7 +311,14 @@ function editTheme(id, field, value) {
 function removeTheme(id) {
     S().themes = S().themes.filter(t => t.id !== id);
     if (S().activeCss === id) S().activeCss = null;
-    save(); applyAll(); renderThemes(); renderSlots();
+    // 删掉的主题也从自动切换里拿掉，免得下拉框显示错
+    const a = S().auto;
+    for (const k of Object.keys(a.slots)) if (a.slots[k] === id) delete a.slots[k];
+    for (const k of ['day', 'night']) if (a[k] === id) a[k] = '';
+    for (const k of Object.keys(a.charMap)) if (a.charMap[k].id === id) delete a.charMap[k];
+    if (a.randId === id) { a.randId = ''; a.randDay = ''; }
+    if (openMore === id) openMore = openPick = null;
+    save(); applyAll(); renderThemes(); renderSlots(); renderDayNight(); renderBinds();
 }
 
 function setCover(id) {
@@ -610,6 +626,7 @@ function b64(buf) {
 
 async function uploadFonts(files) {
     let last = null;
+    $('#ltm-fup').prop('disabled', true).text('上传中……');
     for (const f of files) {
         if (!FONT_FILE.test(f.name)) { toastr.warning(`${f.name} 不是字体文件。`, '美化器'); continue; }
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -632,15 +649,15 @@ async function uploadFonts(files) {
         }
     }
     if (last && S().font.body === 'theme') S().font.body = last; // 刚传的字体直接用上
-    save(); $('#love-tm').remove(); mountPanel(); applyAll();
+    save(); remountPanel('g:font'); applyAll();
 }
 
 async function deleteFont(id) {
     const f = upFonts().find(x => x.id === id); if (!f) return;
     if (!confirm(`删除字体「${f.name}」？`)) return;
     S().fonts = upFonts().filter(x => x.id !== id);
-    for (const k of ['body', 'name']) if (S().font[k] === 'up:' + id) S().font[k] = 'theme';
-    save(); $('#love-tm').remove(); mountPanel(); applyAll();
+    for (const k of ['body', 'en', 'name']) if (S().font[k] === 'up:' + id) S().font[k] = 'theme';
+    save(); remountPanel('g:font'); applyAll();
     try { await fetch('/api/files/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ path: f.path }) }); } catch { /* 文件留在服务器上也没关系 */ }
 }
 
@@ -703,6 +720,9 @@ function buildCss() {
 }
 
 let styleEl, fbEl, themeFont = '';
+// 拖滑块时每帧最多重画一次，手机上不卡
+let applyQueued = false;
+function applySoon() { if (applyQueued) return; applyQueued = true; requestAnimationFrame(() => { applyQueued = false; applyAll(); }); }
 // 只设了英文字体时，中文要沿用主题原来的字体：先把美化器自己的规则拿掉，读出主题的字体
 function readThemeFont() {
     if (styleEl) styleEl.textContent = '';
@@ -728,9 +748,10 @@ function applyAll() {
     fbEl.textContent = '';
     if (s.fixes.fontFallback) requestAnimationFrame(() => { fbEl.textContent = fallbackCss(); document.body.appendChild(fbEl); });
 
-    if (s.fixes.compact) {
-        const cb = $('#compact_input_area');
-        if (cb.length && !cb.prop('checked')) cb.prop('checked', true).trigger('input').trigger('change');
+    const cb = $('#compact_input_area');
+    if (cb.length) {
+        if (s.fixes.compact && !cb.prop('checked')) { s.compactWasOff = true; save(); cb.prop('checked', true).trigger('input').trigger('change'); }
+        else if (!s.fixes.compact && s.compactWasOff) { s.compactWasOff = false; save(); cb.prop('checked', false).trigger('input').trigger('change'); } // 关掉修正时还原酒馆原来的设置
     }
     setViewport();
     applyPlaceholder();
@@ -869,9 +890,9 @@ function panelHtml() {
 
 function autoHtml() {
     return `${toggle('auto.dayNight', '日夜切换', '白天和夜晚各用一个主题。和十二时辰二选一。')}
-<details class="ltm-inner"><summary>设置白天和夜晚</summary><div id="ltm-dn"></div></details>
+<details class="ltm-inner" data-ok="dn"><summary>设置白天和夜晚</summary><div id="ltm-dn"></div></details>
 ${toggle('auto.time', '按时间切换（十二时辰）', '到了某个时辰，自动换成下面设好的主题。')}
-<details class="ltm-inner"><summary>设置每个时辰的主题</summary><div id="ltm-slots"></div></details>
+<details class="ltm-inner" data-ok="slots"><summary>设置每个时辰的主题</summary><div id="ltm-slots"></div></details>
 ${toggle('auto.char', '按角色卡切换', '打开某个角色的聊天时，自动换成绑定的主题。')}
 <div class="ltm-row"><button type="button" class="ltm-btn2" id="ltm-bind">当前角色绑定当前主题</button></div>
 <div id="ltm-binds"></div>
@@ -896,8 +917,9 @@ function fontHtml() {
 <div class="ltm-lab2">我的字体</div>
 <div class="ltm-myfonts">${ups.map(f => `<span class="ltm-fchip" style="font-family:'${f.family}'">${esc(f.name)}<button type="button" data-fdel="${f.id}" title="删除">×</button></span>`).join('')}<button type="button" class="ltm-btn2" id="ltm-fup">＋ 上传字体文件</button></div>
 <input type="file" id="ltm-ffile" accept=".ttf,.otf,.woff,.woff2" multiple hidden>
-<details class="ltm-inner ltm-hidefonts"><summary>整理内置字体${hiddenFonts().length ? `（已隐藏 ${hiddenFonts().length} 个）` : ''}</summary>
+<details class="ltm-inner ltm-hidefonts" data-ok="hidefonts"><summary>整理内置字体${hiddenFonts().length ? `（已隐藏 ${hiddenFonts().length} 个）` : ''}</summary>
   <div class="ltm-sub" style="margin-top:0">点一下隐藏，再点一下恢复。隐藏的字体不会出现在选项里，也不会加载。</div>
+  <div class="ltm-row" style="margin:0 0 8px"><button type="button" class="ltm-btn2" data-hideall="1">全部隐藏</button><button type="button" class="ltm-btn2" data-hideall="0">全部显示</button></div>
   <div class="ltm-chips">${Object.entries(FONTS).filter(([k]) => isBuiltinFont(k)).map(([k, f]) => `<button type="button" class="ltm-op ltm-hf${shownFont(k) ? '' : ' off'}" data-hidefont="${k}">${f.label}</button>`).join('')}</div>
 </details>
 <div class="ltm-sub">支持 ttf、otf、woff、woff2。字体存在酒馆服务器上，换手机、换电脑都能用。中文字体文件比较大，上传要等一会。</div>
@@ -959,7 +981,7 @@ function renderThemes() {
         const act = isActive(t);
         return `<div class="ltm-card${act ? ' act' : ''}${openMore === t.id ? ' open' : ''}" data-id="${t.id}">
   ${act ? '<span class="ltm-badge">使用中</span>' : ''}
-  <div class="ltm-cover" style="${coverOf(cover)}"></div>
+  <div class="ltm-cover" data-act="use" title="点一下使用" style="${coverOf(cover)}"></div>
   <div class="ltm-name">${esc(themeName(t))}</div>
   <div class="ltm-desc" data-edit="desc" title="点一下编辑简介">${desc ? esc(desc) : '<span class="ltm-ph">没有简介，点这里写一句</span>'}</div>
   <div class="ltm-cardfoot"><span class="ltm-kind">${t.builtin ? 'if love' : (t.kind === 'css' ? 'CSS' : '导入')}</span>
@@ -970,7 +992,7 @@ function renderThemes() {
     ${mine.length > 1 ? `<div class="ltm-chips ltm-bgmode"><button type="button" class="ltm-op${mode === 'main' ? ' sel' : ''}" data-bgmode="main">用主背景</button><button type="button" class="ltm-op${mode === 'random' ? ' sel' : ''}" data-bgmode="random">随机一张</button></div>` : ''}
     ${openPick === t.id ? `<div class="ltm-picker">${lib.length ? lib.map(bg => `<div class="ltm-pk${mine.includes(bg) ? ' on' : ''}" data-pick="${esc(bg)}" title="${esc(bg)}" style="background-image:url('${bgThumb(bg)}')"></div>`).join('') : '<div class="ltm-sub">酒馆背景库里还没有图。</div>'}</div>
     <div class="ltm-row" style="margin-top:6px"><button type="button" class="ltm-btn2" data-act="bgnow">绑定当前背景</button></div>` : ''}
-    <details class="ltm-inner ltm-moreinfo"><summary>分组和占位句</summary>
+    <details class="ltm-inner ltm-moreinfo" data-ok="info-${t.id}"><summary>分组和占位句</summary>
       <div class="ltm-field"><span>分组</span><input type="text" data-tedit="series" value="${esc(ov.series ?? t.series ?? '')}"></div>
       <div class="ltm-field"><span>占位句</span><input type="text" data-tedit="placeholder" value="${esc(ph ?? '')}" placeholder="输入框里显示的句子"></div>
     </details>
@@ -1021,8 +1043,8 @@ function bindControls(root) {
     root.on('change', 'input[type=checkbox][data-path]', function () {
         const p = this.dataset.path;
         setPath(p, this.checked);
-        if (this.checked && p === 'auto.time') { S().auto.dayNight = false; $('input[data-path="auto.dayNight"]').prop('checked', false); }
-        if (this.checked && p === 'auto.dayNight') { S().auto.time = false; $('input[data-path="auto.time"]').prop('checked', false); }
+        if (this.checked && p === 'auto.time' && S().auto.dayNight) { S().auto.dayNight = false; $('input[data-path="auto.dayNight"]').prop('checked', false); toastr.info('日夜切换已关掉，两个只能开一个。', '美化器'); }
+        if (this.checked && p === 'auto.dayNight' && S().auto.time) { S().auto.time = false; $('input[data-path="auto.time"]').prop('checked', false); toastr.info('十二时辰已关掉，两个只能开一个。', '美化器'); }
         if (p === 'auto.pickColor') pickColor(); else applyAll();
         if (p === 'auto.time' || p === 'auto.dayNight') autoTime(true);
         if (p === 'auto.char') autoChar();
@@ -1042,11 +1064,13 @@ function bindControls(root) {
         const v = +(+this.value).toFixed(2);
         setPath(this.dataset.path, v);
         $(this).next('b').text(`${v}${this.dataset.unit}`);
-        applyAll(); updateCounts();
+        applySoon(); updateCounts();
     });
     root.on('click', '[data-reset]', function () {
         const fv = this.dataset.follow === 'null' ? null : +this.dataset.follow;
-        setPath(this.dataset.reset, fv); $(this).siblings('b').text('跟随'); applyAll(); updateCounts();
+        setPath(this.dataset.reset, fv);
+        const r = $(this).siblings('input[type=range]'); r.val(r.attr('min'));
+        $(this).siblings('b').text('跟随'); applyAll(); updateCounts();
     });
 }
 
@@ -1091,7 +1115,13 @@ function bind() {
         const t = findTheme(id); const ov = S().themes.find(x => x.overrideOf === id) || {};
         const cur = ov.desc ?? t.desc ?? '';
         $(this).replaceWith(`<textarea class="ltm-desc-in" rows="2" placeholder="一句话介绍这个主题">${esc(cur)}</textarea>`);
-        card.find('.ltm-desc-in').trigger('focus').on('blur', function () { editTheme(id, 'desc', this.value.trim()); renderThemes(); });
+        let cancel = false;
+        card.find('.ltm-desc-in').trigger('focus')
+            .on('keydown', function (e) {
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.blur(); }
+                if (e.key === 'Escape') { cancel = true; this.blur(); }
+            })
+            .on('blur', function () { if (!cancel) editTheme(id, 'desc', this.value.trim()); renderThemes(); });
     });
     const cardId = el => String($(el).closest('.ltm-card').data('id'));
     root.on('click', '.ltm-card [data-pick]', function () {
@@ -1131,18 +1161,24 @@ function bind() {
     root.on('click', '#ltm-fup', () => $('#ltm-ffile').trigger('click'));
     root.on('change', '#ltm-ffile', function () { const fs = [...this.files]; this.value = ''; if (fs.length) uploadFonts(fs); });
     root.on('click', '[data-fdel]', function () { deleteFont(this.dataset.fdel); });
+    root.on('click', '[data-hideall]', function () {
+        const all = Object.keys(FONTS).filter(isBuiltinFont);
+        S().font.hidden = this.dataset.hideall === '1' ? all : [];
+        for (const p of ['body', 'en', 'name']) if (S().font.hidden.includes(S().font[p])) S().font[p] = 'theme';
+        save(); remountPanel('hidefonts'); applyAll();
+    });
     root.on('click', '[data-hidefont]', function () {
         const k = this.dataset.hidefont; const h = hiddenFonts();
         if (h.includes(k)) h.splice(h.indexOf(k), 1); else h.push(k);
         for (const p of ['body', 'en', 'name']) if (S().font[p] === k && h.includes(k)) S().font[p] = 'theme'; // 正在用的被隐藏了就换回跟随
-        save(); $('#love-tm').remove(); mountPanel(); applyAll();
+        save(); remountPanel('hidefonts'); applyAll();
     });
 
     root.on('click', '#ltm-scan-btn', runScan);
     root.on('click', '#ltm-all', () => { Object.keys(S().fixes).forEach(k => { S().fixes[k] = true; }); save(); applyAll(); renderFixes(); });
     root.on('click', '#ltm-default', () => {
         const d = defaults(); S().fixes = d.fixes; S().font = d.font; S().avatar = d.avatar; save();
-        $('#love-tm').remove(); mountPanel(); applyAll();
+        remountPanel(); applyAll();
     });
 }
 
@@ -1151,9 +1187,43 @@ function loadPreviewFonts() {
     $('#love-tm .ltm-fontopts .ltm-op').each(function () { const f = fontInfo(this.dataset.v); if (f?.family) this.style.fontFamily = f.family; });
 }
 
-function mountPanel() {
+// 重新生成面板，但保持原来的样子：抽屉开着、折叠项开着、位置和滚动都不变
+function detailsKey(d) { return d.dataset.ok || (d.dataset.key && 'g:' + d.dataset.key) || (d.dataset.series && 's:' + d.dataset.series) || ''; }
+function scrollParentOf(el) {
+    for (let e = el?.parentElement; e; e = e.parentElement) {
+        const o = getComputedStyle(e).overflowY;
+        if ((o === 'auto' || o === 'scroll') && e.scrollHeight > e.clientHeight) return e;
+    }
+    return null;
+}
+// anchor：正在操作的那块（比如 'hidefonts'），重建后让它停在屏幕上原来的位置，上面内容变长变短也不跳
+function remountPanel(anchor) {
+    const old = $('#love-tm');
+    if (!old.length) { mountPanel(); return; }
+    const findAnchor = root => anchor ? root.find('details').toArray().find(d => detailsKey(d) === anchor) : null;
+    const a0 = findAnchor(old); const aTop = a0 ? a0.getBoundingClientRect().top : null;
+    const openKeys = new Set(old.find('details[open]').toArray().map(detailsKey).filter(Boolean));
+    const drawerOpen = old.children('.inline-drawer-content').is(':visible');
+    const sc = scrollParentOf(old[0]); const top = sc ? sc.scrollTop : 0;
+    const spot = $('<div id="ltm-spot"></div>').insertBefore(old);
+    old.remove();
+    mountPanel(spot);
+    const neu = $('#love-tm');
+    neu.find('details').each(function () { const k = detailsKey(this); if (k) this.open = openKeys.has(k); });
+    if (drawerOpen) {
+        neu.children('.inline-drawer-content').show();
+        neu.find('> .inline-drawer-header .inline-drawer-icon').removeClass('down fa-circle-chevron-down').addClass('up fa-circle-chevron-up');
+    }
+    if (sc) {
+        sc.scrollTop = top;
+        const a1 = findAnchor(neu);
+        if (a1 && aTop !== null) sc.scrollTop += a1.getBoundingClientRect().top - aTop;
+    }
+}
+
+function mountPanel(spot) {
     const host = $('#extensions_settings2').length ? $('#extensions_settings2') : $('#extensions_settings');
-    host.append(panelHtml());
+    if (spot?.length) spot.replaceWith(panelHtml()); else host.append(panelHtml());
     renderThemes(); renderSlots(); renderDayNight(); renderBinds(); updateCounts(); bind();
     if (S().open.font) loadPreviewFonts();
 }
@@ -1181,8 +1251,8 @@ function quickHtml() {
 function closeQuick() {
     if (!$('#ltm-quick').length) return;
     $('#ltm-quick').remove();
-    $(D).off('pointerdown.ltmq');
-    $('#love-tm').remove(); mountPanel(); // 同步面板上的数值
+    $(D).off('.ltmq');
+    remountPanel(); // 同步面板上的数值
 }
 
 function openQuick() {
@@ -1196,7 +1266,8 @@ function openQuick() {
     q.on('click', '#ltm-q-undo', () => { undoTheme(); setTimeout(() => q.find('.ltm-q-name').text(currentStTheme()), 400); });
     loadPreviewFonts();
     q.find('.ltm-chips .ltm-op').each(function () { const f = fontInfo(this.dataset.v); if (f?.family) this.style.fontFamily = f.family; });
-    setTimeout(() => $(D).on('pointerdown.ltmq', e => { if (!$(e.target).closest('#ltm-quick, #ltm-wand').length) closeQuick(); }), 0);
+    setTimeout(() => $(D).on('pointerdown.ltmq', e => { if (!$(e.target).closest('#ltm-quick, #ltm-wand').length) closeQuick(); })
+        .on('keydown.ltmq', e => { if (e.key === 'Escape') closeQuick(); }), 0);
 }
 
 function mountWand() {
